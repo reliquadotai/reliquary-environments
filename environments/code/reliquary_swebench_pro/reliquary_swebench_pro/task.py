@@ -184,6 +184,15 @@ class SweProData(HarborData):
     """`tests_sha256`: what grading stages, bound into the task's hash."""
     split: str
 
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        # The scoring process unpickles its task before its audit hook refuses `compile`:
+        # load the task's parser now. A failure is raised again where the verdict needs it.
+        try:
+            scoring.parser_module(self.task_id)
+        except Exception:
+            pass
+
 
 def _on_sandbox(runtime) -> bool:
     return getattr(getattr(runtime, "config", None), "type", None) == SANDBOX_RUNTIME
