@@ -98,3 +98,56 @@ def test_summary_truncates():
     assert len(summary["failed"]) == 20 and len(summary["failed"][0]) == 300
     assert len(summary["missing"]) == 40
     json.dumps(summary)
+
+
+GUARDED_SCORING = r"""
+import ast, pickle, sys
+
+data = pickle.loads(sys.stdin.buffer.read())
+IMPORT_FRAMES = ("<frozen importlib._bootstrap>", "<frozen importlib._bootstrap_external>")
+
+
+def importing(frame):
+    while frame is not None:
+        if frame.f_code.co_filename in IMPORT_FRAMES:
+            return True
+        frame = frame.f_back
+    return False
+
+
+def guard(event, args):
+    # The scoring process's rule: no string code once it is ready, but in an import.
+    if event not in ("compile", "exec"):
+        return
+    caller = sys._getframe(1)
+    if event == "compile" and caller.f_code.co_filename == ast.__file__ \
+            and caller.f_code.co_name == "parse":
+        return  # ast.parse: a tree, never code
+    if not importing(caller):
+        raise PermissionError(event)
+
+
+sys.addaudithook(guard)
+from reliquary_swebench_pro import scoring
+print(scoring.assess(data.task_id, sys.argv[1].encode(), b"")["reward"])
+"""
+
+
+def test_a_task_unpickled_before_the_scoring_guard_grades_under_it():
+    """The scoring process refuses `compile` once ready: the task's parser is loaded when
+    its task is unpickled, before."""
+    import pickle
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from reliquary_swebench_pro import task
+
+    f2p, p2p = required(QUTE)
+    data = task.task_data(QUTE, 0, "test")
+    package = str(Path(scoring.__file__).resolve().parents[1])
+    out = subprocess.run([sys.executable, "-c", GUARDED_SCORING,
+                          pytest_log({n: "PASSED" for n in f2p | p2p}).decode()],
+                         input=pickle.dumps(data), capture_output=True, check=True,
+                         env={"PYTHONPATH": package}, cwd=package)
+    assert out.stdout.split() == [b"1.0"]
